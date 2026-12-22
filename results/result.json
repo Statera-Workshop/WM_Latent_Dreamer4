@@ -1,0 +1,17 @@
+{
+ "name": "pub_dreamer4",
+ "group": "PUB_A",
+ "stage": "S-train",
+ "verdict": "pass",
+ "reason": "tokenizer and dynamics trained, loss decreased",
+ "metric": "dynamics loss, last 10 % / first 10 %",
+ "value": 0.8011,
+ "chance": 1.0,
+ "first10_loss": 21.0199,
+ "last10_loss": 16.83979,
+ "gpu_h": 0.189,
+ "gpu": "0",
+ "seed": 777,
+ "date": "2026-12-22 16:03",
+ "notes": "Dreamer 4 (Hafner et al. 2025) lucidrains/dreamer4 re-implementation (no public weights): video tokenizer + dynamics world model trained on synthetic bouncing balls with random discrete actions; 400 synthetic 8-frame 64 px videos; seed 777"
+}
