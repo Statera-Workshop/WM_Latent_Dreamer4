@@ -253,6 +253,15 @@ def main():
                           notes + f"; embedding {shp}, 100 synthetic 2 s clips")
         # ---------------------------------------------------------- image encoders with a Crop36 probe
         if m == "languagebind":
+            import transformers.models.clip.modeling_clip as mc
+            if not hasattr(mc, "_expand_mask"):
+                def _expand_mask(mask, dtype, tgt_len=None):            # as in transformers < 4.35
+                    bsz, src_len = mask.size()
+                    tgt_len = tgt_len if tgt_len is not None else src_len
+                    em = mask[:, None, None, :].expand(bsz, 1, tgt_len, src_len).to(dtype)
+                    inv = 1.0 - em
+                    return inv.masked_fill(inv.to(torch.bool), torch.finfo(dtype).min)
+                mc._expand_mask = _expand_mask
             from languagebind import LanguageBindImage
             model = LanguageBindImage.from_pretrained("LanguageBind/LanguageBind_Image").to(dev).eval()
             ref = LanguageBindImage(model.config).to(dev).eval()
@@ -304,8 +313,23 @@ def main():
                 return blocked(run, "no V-JEPA 2.1 entry in the repository hubconf", m)
             order = ["base", "large", "huge", "giant", "gigantic"]
             names.sort(key=lambda n: next((i for i, o in enumerate(order) if o in n), 9))
-            out = getattr(hub, names[0])()
-            model = (out[0] if isinstance(out, (tuple, list)) else out).to(dev).half().eval()
+            hf_call = None
+            try:
+                out = getattr(hub, names[0])()
+                model = (out[0] if isinstance(out, (tuple, list)) else out)
+            except Exception as e:                        # weights host unreachable -> official HF copy
+                from huggingface_hub import HfApi
+                ids = [x.id for x in HfApi().list_models(author="facebook", search="vjepa2", limit=100)]
+                ids21 = sorted([i for i in ids if re.search(r"2[._-]?1", i.split("/")[1].replace("vjepa2", ""))],
+                               key=lambda i: next((k for k, o in enumerate(order) if o in i.lower()), 9))
+                if not ids21:
+                    return blocked(run, f"hub weights: {type(e).__name__}; no V-JEPA 2.1 on HF (facebook/vjepa2*: "
+                                        f"{ids[:5]})", m)
+                from transformers import AutoModel
+                model = AutoModel.from_pretrained(ids21[0])
+                hf_call = True
+                notes += f"; weights from HF {ids21[0]} (official hub host unreachable)"
+            model = model.to(dev).half().eval()
             ref = reinit(model).half()
             from ssl_video import clip_set
             z = dict(np.load(DATA / "kmots_vid.npz"))
@@ -321,7 +345,8 @@ def main():
                         v = v.repeat_interleave(2, 2)                                       # 8 -> 16 frames
                         mn = torch.tensor([0.485, 0.456, 0.406], device=dev).view(1, 3, 1, 1, 1).half()
                         sd_ = torch.tensor([0.229, 0.224, 0.225], device=dev).view(1, 3, 1, 1, 1).half()
-                        o = mdl((v - mn) / sd_)
+                        o = mdl(pixel_values_videos=((v - mn) / sd_).permute(0, 2, 1, 3, 4)).last_hidden_state \
+                            if hf_call else mdl((v - mn) / sd_)
                         o = o[0] if isinstance(o, (tuple, list)) else o
                         out_.append(o.float().mean(1).cpu())
                 return torch.cat(out_).numpy()
@@ -376,7 +401,9 @@ def main():
                 outs = [subprocess.run([sys.executable, "load_touch_encoder.py"], cwd=d, capture_output=True,
                                        text=True, timeout=1800) for _ in range(2)]
                 if outs[0].returncode:
-                    return blocked(run, f"load_touch_encoder.py: {outs[0].stderr.strip()[-150:]}", m)
+                    (run.dir / "stderr.txt").write_text(outs[0].stderr) if hasattr(run, "dir") else None
+                    err = [ln for ln in outs[0].stderr.splitlines() if "Error" in ln or "No such file" in ln]
+                    return blocked(run, f"load_touch_encoder.py: {(err[-1] if err else outs[0].stderr[-150:])[:180]}", m)
                 shp, st = ("see stdout",), outs[0].stdout == outs[1].stdout
                 notes += f"; repository loader stdout: {outs[0].stdout.strip()[-120:]}"
             elif m == "croma":
@@ -389,8 +416,12 @@ def main():
                 shp, st = stable(fn, torch.randn(2, 14, 120, 120, device=dev, generator=g))
             elif m == "anysat":
                 entries = torch.hub.list("gastruc/anysat")
-                name = next((e for e in entries if "anysat" in e.lower()), entries[0])
-                model = torch.hub.load("gastruc/anysat", name, pretrained=True)
+                name = "anysat" if "anysat" in entries else next((e for e in entries if "anysat" in e.lower()),
+                                                                     entries[0])
+                try:
+                    model = torch.hub.load("gastruc/anysat", name, pretrained=True, flash_attn=False)
+                except TypeError:
+                    model = torch.hub.load("gastruc/anysat", name, pretrained=True)
                 model = model.to(dev).eval()
                 g = torch.Generator(device=dev).manual_seed(1)
                 x = {"naip": torch.rand(2, 4, 240, 240, device=dev, generator=g)}
