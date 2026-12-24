@@ -262,6 +262,11 @@ def main():
                     inv = 1.0 - em
                     return inv.masked_fill(inv.to(torch.bool), torch.finfo(dtype).min)
                 mc._expand_mask = _expand_mask
+            if not hasattr(mc, "clip_loss"):
+                def clip_loss(sim):
+                    t = torch.arange(len(sim), device=sim.device)
+                    return (F.cross_entropy(sim, t) + F.cross_entropy(sim.t(), t)) / 2
+                mc.clip_loss = clip_loss
             from languagebind import LanguageBindImage
             model = LanguageBindImage.from_pretrained("LanguageBind/LanguageBind_Image").to(dev).eval()
             ref = LanguageBindImage(model.config).to(dev).eval()
